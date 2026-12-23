@@ -1,0 +1,455 @@
+import { LineEdit, ListView, Palette } from "std-widgets.slint";
+
+export struct FileItem { name: string, info: string, dir: bool, glyph: string, badge: string, tint: color, icon: image, themed: bool, sel: bool }
+export struct Place { label: string, path: string, glyph: string, icon: image, themed: bool }
+
+component Icon inherits Path {
+    width: 18px;
+    height: 18px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke-width: 1.7px;
+}
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <color> fg;
+    in property <bool> active;
+    in property <image> icon;
+    in property <bool> themed;
+    callback clicked;
+    height: 32px;
+    min-width: row.preferred-width;
+    border-radius: 8px;
+    background: active ? #7c6cf555 : touch.has-hover ? #8a80ff22 : transparent;
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: start;
+        if root.themed: Image { source: root.icon; width: 20px; }
+        if root.glyph != "" && !root.themed: VerticalLayout { alignment: center; Icon { commands: root.glyph; stroke: root.fg; } }
+        if root.text != "": Text { text: root.text; color: root.fg; vertical-alignment: center; }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Thumb inherits Rectangle {
+    in property <FileItem> file;
+    in property <color> accent;
+    in property <bool> use-theme;
+    width: 64px;
+    height: 58px;
+    if use-theme && file.themed: Image { source: root.file.icon; width: 100%; height: 100%; image-fit: contain; }
+    if file.dir && !(use-theme && file.themed): Rectangle {
+        Rectangle { x: 0; y: 2px; width: parent.width * 0.45; height: 14px; border-radius: 4px; background: root.accent.darker(0.15); }
+        Rectangle {
+            y: 9px;
+            height: parent.height - 9px;
+            border-radius: 6px;
+            background: root.accent;
+            Icon { commands: root.file.glyph; stroke: #1c1a45; width: parent.height * 0.55; height: self.width; }
+        }
+    }
+    if !file.dir && !(use-theme && file.themed): Rectangle {
+        width: parent.width * 0.75;
+        border-radius: 6px;
+        background: root.file.tint;
+        Text { text: root.file.badge; color: white; font-weight: 700; font-size: parent.width * 0.24; }
+    }
+}
+
+export component App inherits Window {
+    title: "Raix Files";
+    preferred-width: 1120px;
+    preferred-height: 680px;
+    min-width: 700px;
+    min-height: 500px;
+
+    in property <[FileItem]> files;
+    in property <[Place]> places;
+    in-out property <string> path;
+    in-out property <string> query;
+    in property <string> status;
+    in property <string> info-name;
+    in property <string> info-path;
+    in property <string> info-size;
+    in property <string> info-modified;
+    in property <string> free;
+    in-out property <int> selected: -1;
+    in-out property <bool> trash;
+    in-out property <bool> hidden;
+    in-out property <bool> dark: true;
+    in-out property <int> accent;
+    in-out property <int> zoom: 1;
+    in-out property <int> sort;
+    in-out property <bool> oled;
+    in-out property <bool> icons: true;
+    in-out property <bool> details: true;
+    property <bool> grid: true;
+    // 1 new, 2 rename, 3 delete, 4 empty, 5 settings, 6 about
+    property <int> dialog;
+    property <string> input;
+    property <length> cell: zoom == 0 ? 96px : zoom == 1 ? 118px : 156px;
+
+    property <[color]> accents: [#7b73f5, #3b92f0, #27a875, #e064a0, #e8833a, #e5616f, #14b8c4, #d4a72c];
+    property <color> tint: accents[accent];
+    property <color> bg: dark && oled ? #000000 : dark ? #101126 : #ffffff;
+    property <color> side: dark && oled ? #0c0c12 : dark ? #171833 : #f0f0f8;
+    property <color> fg: dark ? #e4e4f7 : #24253a;
+    property <color> muted: dark ? #9c9dc4 : #66677f;
+
+    callback action(string, string);
+    callback save-settings;
+
+    background: bg;
+    forward-focus: keys;
+    init => { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+
+    function mode(d: bool, black: bool) {
+        dark = d;
+        oled = black;
+        Palette.color-scheme = d ? ColorScheme.dark : ColorScheme.light;
+        save-settings();
+    }
+    function ask(kind: int) {
+        if ((kind == 2 || kind == 3) && selected < 0) { return; }
+        input = kind == 2 ? files[selected].name : "";
+        dialog = kind;
+    }
+    function submit() {
+        if (dialog <= 4) { action(dialog == 1 ? "new" : dialog == 2 ? "rename" : dialog == 3 ? "delete" : "empty", input); }
+        dialog = 0;
+        keys.focus();
+    }
+    function move(by: int) {
+        if (files.length > 0) { action("pick", "" + clamp(selected + by, 0, files.length - 1)); }
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (root.dialog != 0) { return reject; }
+            if (e.modifiers.control && e.text == "a") { root.action("all", ""); }
+            else if (e.modifiers.control && e.text == "c") { root.action("copy", ""); }
+            else if (e.modifiers.control && e.text == "x") { root.action("cut", ""); }
+            else if (e.modifiers.control && e.text == "v") { root.action("paste", ""); }
+            else if (e.modifiers.control && e.text == "h") { root.hidden = !root.hidden; root.action("refresh", ""); }
+            else if (e.text == Key.Escape) { root.action("none", ""); }
+            else if (e.text == Key.Delete) {
+                if (e.modifiers.shift || root.trash) { root.ask(3); } else { root.action("trash", ""); }
+            }
+            else if (e.text == Key.F2 && !root.trash) { root.ask(2); }
+            else if (e.text == Key.F5) { root.action("refresh", ""); }
+            else if (e.text == Key.Return) { root.action("open", ""); }
+            else if (e.text == Key.Backspace) { root.action("up", ""); }
+            else if (e.text == Key.LeftArrow) { root.move(-1); }
+            else if (e.text == Key.RightArrow) { root.move(1); }
+            else if (e.text == Key.UpArrow) { root.move(-area.cols); }
+            else if (e.text == Key.DownArrow) { root.move(area.cols); }
+            else { return reject; }
+            accept
+        }
+
+        HorizontalLayout {
+            Rectangle {
+                width: 182px;
+                background: root.side;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    Text { text: "Raix Files"; color: root.fg; font-size: 16px; font-weight: 700; height: 36px; vertical-alignment: center; }
+                    for place in root.places: Btn {
+                        text: place.label;
+                        glyph: place.glyph;
+                        icon: place.icon;
+                        themed: root.icons && place.themed;
+                        fg: root.fg;
+                        active: place.path == "trash" ? root.trash : !root.trash && root.path == place.path;
+                        clicked => { root.action(place.path == "trash" ? "open-trash" : "go", place.path); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Btn { text: "Settings"; glyph: "M4 7 H20 M4 12 H20 M4 17 H20"; fg: root.muted; clicked => { root.dialog = 5; } }
+                    Btn { text: "About"; glyph: "M12 3 A9 9 0 1 1 11.9 3 M12 11 V17 M12 7 V8"; fg: root.muted; clicked => { root.dialog = 6; } }
+                }
+            }
+
+            VerticalLayout {
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    Btn { text: "‹"; fg: root.fg; clicked => { root.action("back", ""); } }
+                    Btn { text: "›"; fg: root.fg; clicked => { root.action("forward", ""); } }
+                    Btn { text: "↑"; fg: root.fg; clicked => { root.action("up", ""); } }
+                    Btn { text: "⟳"; fg: root.fg; clicked => { root.action("refresh", ""); } }
+                    LineEdit { horizontal-stretch: 3; text <=> root.path; accepted => { root.action("go", self.text); } }
+                    LineEdit { horizontal-stretch: 2; placeholder-text: "Search files…"; text <=> root.query; edited => { root.action("search", ""); } }
+                    Btn { glyph: "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z"; fg: root.fg; active: root.grid; clicked => { root.grid = true; } }
+                    Btn { glyph: "M4 6 H20 M4 12 H20 M4 18 H20"; fg: root.fg; active: !root.grid; clicked => { root.grid = false; } }
+                    Btn { text: root.sort == 0 ? "Name" : root.sort == 1 ? "Newest" : "Largest"; fg: root.muted; clicked => { root.sort = mod(root.sort + 1, 3); root.action("search", ""); } }
+                }
+
+                area := Rectangle {
+                    property <int> cols: root.grid ? max(1, floor((self.width - 16px) / root.cell)) : 1;
+                    property <length> cw: root.grid ? root.cell : self.width - 16px;
+                    property <length> rh: root.grid ? root.cell * 0.5 + 56px : 38px;
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    // Which item is under this point? -1 means empty space.
+                    pure function at(px: length, py: length) -> int {
+                        if (px < 0 || py < 0 || floor(px / cw) >= cols) { return -1; }
+                        if (floor((py - list.viewport-y) / rh) * cols + floor(px / cw) >= root.files.length) { return -1; }
+                        return floor((py - list.viewport-y) / rh) * cols + floor(px / cw);
+                    }
+
+                    menu := ContextMenuArea {
+                        Menu {
+                            MenuItem { title: "Open"; activated => { root.action("open", ""); } }
+                            MenuItem { title: "Copy"; activated => { root.action("copy", ""); } }
+                            MenuItem { title: "Cut"; activated => { root.action("cut", ""); } }
+                            MenuItem { title: "Paste"; activated => { root.action("paste", ""); } }
+                            MenuItem { title: "Duplicate"; activated => { root.action("duplicate", ""); } }
+                            MenuItem { title: "Select all"; activated => { root.action("all", ""); } }
+                            MenuItem { title: "Rename"; activated => { root.ask(2); } }
+                            MenuItem { title: "New folder"; activated => { root.ask(1); } }
+                            MenuItem { title: "Move to Trash"; activated => { root.action("trash", ""); } }
+                        }
+                    }
+
+                    list := ListView {
+                        for r in ceil(root.files.length / area.cols): Rectangle {
+                            height: area.rh;
+                            for c in min(area.cols, root.files.length - r * area.cols): tile := Rectangle {
+                                property <int> index: r * area.cols + c;
+                                property <FileItem> file: root.files[self.index];
+                                x: c * area.cw;
+                                width: area.cw;
+                                border-radius: 10px;
+                                background: file.sel ? root.tint.with-alpha(0.28)
+                                    : pad.hover == index ? root.fg.with-alpha(0.07) : transparent;
+                                if root.grid: VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 8px;
+                                    HorizontalLayout { alignment: center; Thumb { file: tile.file; accent: root.tint; use-theme: root.icons; width: root.cell * 0.55; height: self.width * 0.9; } }
+                                    Text { text: tile.file.name; color: root.fg; horizontal-alignment: center; overflow: elide; }
+                                }
+                                if !root.grid: HorizontalLayout {
+                                    padding: 6px;
+                                    spacing: 12px;
+                                    Icon { commands: tile.file.dir ? "M3 6 H10 L12 8 H21 V19 H3 Z" : "M6 3 H14 L19 8 V21 H6 Z"; stroke: tile.file.dir ? root.tint : tile.file.tint; }
+                                    Text { text: tile.file.name; color: root.fg; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { text: tile.file.info; color: root.muted; overflow: elide; max-width: 240px; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+
+                    // One mouse layer handles click, rubber-band select and drag and drop.
+                    pad := TouchArea {
+                        x: 0;
+                        y: 0;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        property <int> hover: self.has-hover ? area.at(self.mouse-x, self.mouse-y) : -1;
+                        property <int> start;
+                        property <length> sx;
+                        property <length> sy;
+                        property <bool> banding;
+                        property <bool> carrying;
+                        property <bool> modified;
+                        mouse-cursor: carrying ? MouseCursor.grabbing : MouseCursor.default;
+
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down) {
+                                keys.focus();
+                                start = area.at(self.mouse-x, self.mouse-y);
+                                sx = self.mouse-x;
+                                sy = self.mouse-y - list.viewport-y;
+                                modified = e.modifiers.control || e.modifiers.shift;
+                                if (e.button == PointerEventButton.right) {
+                                    if (start < 0) { root.action("none", ""); }
+                                    else if (!root.files[start].sel) { root.action("pick", "" + start); }
+                                    if (!root.trash) { menu.show({ x: self.mouse-x, y: self.mouse-y }); }
+                                } else if (e.button == PointerEventButton.left) {
+                                    if (start >= 0) {
+                                        if (e.modifiers.control) { root.action("toggle", "" + start); }
+                                        else if (e.modifiers.shift) { root.action("range", "" + start); }
+                                        else if (!root.files[start].sel) { root.action("pick", "" + start); }
+                                    } else if (!modified) {
+                                        root.action("none", "");
+                                    }
+                                }
+                            }
+                            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                                if (carrying) {
+                                    if (self.mouse-x < 0) {
+                                        // Released over the sidebar
+                                        if (self.absolute-position.y + self.mouse-y >= 46px
+                                            && floor((self.absolute-position.y + self.mouse-y - 46px) / 34px) < root.places.length) {
+                                            root.action("dropto", root.places[floor((self.absolute-position.y + self.mouse-y - 46px) / 34px)].path);
+                                        }
+                                    } else if (area.at(self.mouse-x, self.mouse-y) >= 0) {
+                                        root.action("drop", "" + area.at(self.mouse-x, self.mouse-y));
+                                    }
+                                } else if (!banding && !modified && start >= 0) {
+                                    root.action("pick", "" + start);
+                                }
+                                banding = false;
+                                carrying = false;
+                            }
+                        }
+
+                        moved => {
+                            if (!banding && !carrying
+                                && (max(self.mouse-x, self.pressed-x) - min(self.mouse-x, self.pressed-x) > 6px
+                                    || max(self.mouse-y, self.pressed-y) - min(self.mouse-y, self.pressed-y) > 6px)) {
+                                if (start >= 0 && !root.trash && root.files[start].sel) { carrying = true; }
+                                else { banding = true; }
+                            }
+                            if (banding) {
+                                root.action("band",
+                                    floor(min(sy, self.mouse-y - list.viewport-y) / area.rh) + " "
+                                    + floor(max(sy, self.mouse-y - list.viewport-y) / area.rh) + " "
+                                    + floor(min(sx, self.mouse-x) / area.cw) + " "
+                                    + floor(max(sx, self.mouse-x) / area.cw) + " "
+                                    + area.cols);
+                            }
+                        }
+
+                        double-clicked => {
+                            if (area.at(self.mouse-x, self.mouse-y) >= 0) { root.action("open", ""); }
+                        }
+                    }
+
+                    if pad.banding: Rectangle {
+                        x: min(pad.sx, pad.mouse-x);
+                        y: min(pad.sy + list.viewport-y, pad.mouse-y);
+                        width: max(pad.sx, pad.mouse-x) - self.x;
+                        height: max(pad.sy + list.viewport-y, pad.mouse-y) - self.y;
+                        background: root.tint.with-alpha(0.18);
+                        border-width: 1px;
+                        border-color: root.tint;
+                    }
+
+                    if pad.carrying: Rectangle {
+                        x: pad.mouse-x + 14px;
+                        y: pad.mouse-y + 14px;
+                        width: 120px;
+                        height: 28px;
+                        border-radius: 8px;
+                        background: root.tint;
+                        Text { text: "Move here"; color: white; }
+                    }
+
+                    if root.files.length == 0: Text { text: root.query == "" ? "Nothing here yet" : "No matches"; color: root.muted; }
+                }
+
+                HorizontalLayout {
+                    padding: 8px;
+                    Text { text: root.status; color: root.muted; horizontal-stretch: 1; overflow: elide; }
+                    Text { text: "Free space: " + root.free; color: root.muted; }
+                }
+            }
+
+            if root.details && root.width >= 900px: Rectangle {
+                width: 224px;
+                background: root.side;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 4px;
+                    alignment: start;
+                    HorizontalLayout {
+                        alignment: center;
+                        Thumb {
+                            width: 100px;
+                            height: 90px;
+                            accent: root.tint;
+                            use-theme: root.icons;
+                            file: root.selected >= 0 && root.selected < root.files.length ? root.files[root.selected] : { dir: true };
+                        }
+                    }
+                    Text { text: root.info-name; color: root.fg; font-size: 17px; font-weight: 700; horizontal-alignment: center; overflow: elide; }
+                    Text { text: root.info-path; color: root.muted; font-size: 11px; horizontal-alignment: center; overflow: elide; }
+                    Text { text: "Size: " + root.info-size; color: root.muted; }
+                    Text { text: root.info-modified; color: root.muted; font-size: 11px; }
+                    Rectangle { height: 8px; }
+                    if !root.trash: VerticalLayout {
+                        spacing: 2px;
+                        Btn { text: "Open"; fg: root.fg; clicked => { root.action("open", ""); } }
+                        Btn { text: "Open in Terminal"; fg: root.fg; clicked => { root.action("terminal", ""); } }
+                        Btn { text: "New folder"; fg: root.tint; clicked => { root.ask(1); } }
+                        Btn { text: "Copy"; fg: root.fg; clicked => { root.action("copy", ""); } }
+                        Btn { text: "Cut"; fg: root.fg; clicked => { root.action("cut", ""); } }
+                        Btn { text: "Paste"; fg: root.fg; clicked => { root.action("paste", ""); } }
+                        Btn { text: "Rename"; fg: root.fg; clicked => { root.ask(2); } }
+                        Btn { text: "Move to Trash"; fg: #e5616f; clicked => { root.action("trash", ""); } }
+                    }
+                    if root.trash: VerticalLayout {
+                        spacing: 2px;
+                        Btn { text: "Restore"; fg: root.tint; clicked => { root.action("restore", ""); } }
+                        Btn { text: "Delete forever"; fg: #e5616f; clicked => { root.ask(3); } }
+                        Btn { text: "Empty Trash"; fg: #e5616f; clicked => { root.ask(4); } }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.dialog != 0: Rectangle {
+        background: #00000088;
+        TouchArea { }
+        Rectangle {
+            width: 360px;
+            height: box.preferred-height;
+            border-radius: 14px;
+            background: root.side;
+            box := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                property <[string]> titles: ["", "New folder", "Rename", "Delete forever?", "Empty the Trash forever?", "Settings", "Raix Files 0.1"];
+                Text { text: box.titles[root.dialog]; color: root.fg; font-size: 17px; font-weight: 700; }
+                if root.dialog <= 2: LineEdit { text <=> root.input; init => { self.focus(); } accepted => { root.submit(); } }
+                if root.dialog == 5: VerticalLayout {
+                    spacing: 10px;
+                    Text { text: "Theme"; color: root.muted; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Btn { text: "Dark"; fg: root.fg; active: root.dark && !root.oled; clicked => { root.mode(true, false); } }
+                        Btn { text: "Black"; fg: root.fg; active: root.dark && root.oled; clicked => { root.mode(true, true); } }
+                        Btn { text: "Light"; fg: root.fg; active: !root.dark; clicked => { root.mode(false, false); } }
+                    }
+                    Text { text: "Accent color"; color: root.muted; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        for swatch[i] in root.accents: Rectangle {
+                            width: 26px;
+                            height: 26px;
+                            border-radius: 13px;
+                            background: swatch;
+                            border-width: root.accent == i ? 3px : 0px;
+                            border-color: root.fg;
+                            TouchArea { clicked => { root.accent = i; root.save-settings(); } }
+                        }
+                    }
+                    Text { text: "Icon size"; color: root.muted; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for label[i] in ["Small", "Medium", "Large"]: Btn { text: label; fg: root.fg; active: root.zoom == i; clicked => { root.zoom = i; root.save-settings(); } }
+                    }
+                    Btn { text: "Raix icons"; fg: root.fg; active: root.icons; clicked => { root.icons = !root.icons; root.save-settings(); } }
+                    Btn { text: "Details panel"; fg: root.fg; active: root.details; clicked => { root.details = !root.details; root.save-settings(); } }
+                    Btn { text: "Hidden files"; fg: root.fg; active: root.hidden; clicked => { root.hidden = !root.hidden; root.action("refresh", ""); } }
+                }
+                if root.dialog == 6: Text { text: "A file manager built with Rust and Slint."; color: root.muted; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Btn { text: root.dialog > 4 ? "Close" : "Cancel"; fg: root.muted; clicked => { root.dialog = 0; keys.focus(); } }
+                    if root.dialog <= 4: Btn { text: root.dialog == 1 ? "Create" : root.dialog == 2 ? "Rename" : "Delete"; fg: root.tint; active: true; clicked => { root.submit(); } }
+                }
+            }
+        }
+    }
+}

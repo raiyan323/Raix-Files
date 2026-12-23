@@ -1,0 +1,60 @@
+name: Raix Files Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxext-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build application
+        run: cargo build --release --locked
+
+      - name: Package binary
+        run: |
+          mkdir -p dist/raix-files
+          cp target/release/raix-files dist/raix-files/
+          chmod +x dist/raix-files/raix-files
+
+          tar -czf raix-files-linux-x86_64.tar.gz \
+            -C dist raix-files
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            raix-files-linux-x86_64.tar.gz \
+            --title "Raix Files $GITHUB_REF_NAME" \
+            --generate-notes
